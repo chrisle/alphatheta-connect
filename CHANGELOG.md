@@ -1,5 +1,17 @@
 # Change log
 
+## v0.28.6
+
+- fix: coalesce Stagehand play and pause requests and reset state on player loss
+- test: preserve PSSI metadata when phrase entries are missing
+- test: distinguish position packets from beats sharing subtype zero
+- docs(STAGEHAND): answer why players ignored the library's Stagehand, and correct what that contradicted
+- fix: Stagehand mode sends the device number players expect, so they answer it and obey play and pause
+- fix: handle missing PSSI entries
+- fix: reject beat packets in position parser
+- fix: ignore datagrams on the Pro DJ Link ports that are not ours
+
+
 ## v0.28.5
 
 - fix: read native streaming metadata
