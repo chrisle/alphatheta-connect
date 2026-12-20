@@ -24,6 +24,16 @@ const section = (mood: number, bank: number, endBeat: number, entries: unknown[]
 });
 
 describe('makeSongStructure', () => {
+  it('keeps section metadata when the PSSI body omits entries', () => {
+    const body = {mood: 2, bank: 7, endBeat: 512};
+    expect(makeSongStructure({body})).toEqual({
+      mood: 'mid',
+      bank: 'club_1',
+      endBeat: 512,
+      phrases: [],
+    });
+  });
+
   it('reads mood, bank and end beat from the body', () => {
     const result = makeSongStructure(section(2, 7, 512, []));
 
