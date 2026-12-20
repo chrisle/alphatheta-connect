@@ -5,18 +5,25 @@ import {deviceFromPacket} from 'src/devices/utils';
 import {DeviceType} from 'src/types';
 
 describe('deviceFromPacket', () => {
-  it('returns null for a non-prolink packet', () => {
-    // Foreign UDP traffic arrives on the announce socket constantly; it must
-    // be ignored, not throw and crash the socket handler (NP3-446).
-    const packet = Buffer.from([]);
+  it('ignores packets without the prolink header', () => {
+    expect(deviceFromPacket(Buffer.from([]))).toBeNull();
+    expect(deviceFromPacket(Buffer.from('not a prolink packet'))).toBeNull();
+    expect(deviceFromPacket(Buffer.from([0x00, ...PROLINK_HEADER, 0x06]))).toBeNull();
+  });
+
+  it('only handles announce (0x06) packets', async () => {
+    const packet = await readMock('announce-cdj-2.dat');
+    packet[0x0a] = 0x05;
 
     expect(deviceFromPacket(packet)).toBeNull();
   });
 
-  it('only handles announce (0x06) packets', () => {
-    const packet = Buffer.from([...PROLINK_HEADER, 0x05]);
+  it('ignores truncated announce packets', async () => {
+    const packet = await readMock('announce-cdj-2.dat');
 
-    expect(deviceFromPacket(packet)).toBeNull();
+    for (let length = 0; length < 0x35; length++) {
+      expect(deviceFromPacket(packet.subarray(0, length))).toBeNull();
+    }
   });
 
   it('handles a real announce packet', async () => {
@@ -31,5 +38,6 @@ describe('deviceFromPacket', () => {
     };
 
     expect(deviceFromPacket(packet)).toEqual(expected);
+    expect(deviceFromPacket(packet.subarray(0, 0x35))).toEqual(expected);
   });
 });

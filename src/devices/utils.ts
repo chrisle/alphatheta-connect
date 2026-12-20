@@ -4,12 +4,9 @@ import {PROLINK_HEADER} from 'src/constants';
 import {Device} from 'src/types';
 
 /**
- * Converts a announce packet to a device object.
+ * Converts a stage-3 Pro DJ Link announce (0x06) to a device object.
  *
- * Returns null for any packet that is not a stage-3 Pro DJ Link announce. The
- * announce socket receives every UDP broadcast on its port, so foreign traffic
- * (other apps, other protocols) is normal and must be ignored, not treated as
- * an error.
+ * Returns null for foreign traffic and incomplete announces.
  */
 export function deviceFromPacket(packet: Buffer) {
   if (packet.indexOf(PROLINK_HEADER) !== 0) {
@@ -17,6 +14,11 @@ export function deviceFromPacket(packet: Buffer) {
   }
 
   if (packet[0x0a] !== 0x06) {
+    return null;
+  }
+
+  // The device type at 0x34 is the last byte needed to populate the device.
+  if (packet.length < 0x35) {
     return null;
   }
 
