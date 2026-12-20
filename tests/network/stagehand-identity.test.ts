@@ -1,11 +1,18 @@
 import type {Socket} from 'dgram';
+import {mockDevice} from 'tests/utils';
 
 import {EventEmitter} from 'events';
+import os from 'os';
 
+import {PROLINK_HEADER} from 'src/constants';
 import DeviceManager from 'src/devices';
+import * as networkModule from 'src/network';
 import {ProlinkNetwork} from 'src/network';
+import {Remote} from 'src/remote';
 import StatusEmitter from 'src/status';
 import PositionEmitter from 'src/status/position';
+import {CDJStatus} from 'src/types';
+import {makeAnnouncePacket} from 'src/virtualcdj';
 import {
   decodeStagehandNumber,
   getStagehandMac,
@@ -65,7 +72,7 @@ function makeNetwork(vcdjId?: number) {
     statusEmitter: new StatusEmitter(statusSocket as unknown as Socket, true),
     positionEmitter: new PositionEmitter(beatSocket as unknown as Socket, true),
   });
-  return {network, announceSocket, beatSocket};
+  return {network, announceSocket, beatSocket, statusSocket};
 }
 
 /** Announce-socket packets of one type, as sent so far. */
@@ -144,6 +151,46 @@ describe('Stagehand identity across reconnects', () => {
       expect(() => network.connect()).toThrow(/device number must be 54 to 63/);
     }
   );
+
+  it('forgets a departed player in Remote and reconnects before its next key', async () => {
+    const {network, announceSocket, beatSocket, statusSocket} = makeNetwork();
+    jest.spyOn(networkModule, 'bringOnlineStagehand').mockResolvedValue(network);
+    jest.spyOn(os, 'networkInterfaces').mockReturnValue({test: [iface]});
+    try {
+      const joining = Remote.join({iface: 'test'});
+      await jest.advanceTimersByTimeAsync(STAGEHAND_STARTUP_INTERVAL * 10);
+      const remote = await joining;
+      const announce = Buffer.from(makeAnnouncePacket(mockDevice()));
+      const status = Buffer.alloc(0xd0);
+      status.set(PROLINK_HEADER);
+      status[0x0a] = 0x0a;
+      status[0x21] = 1;
+      status[0x7b] = CDJStatus.PlayState.Paused;
+      network.deviceManager.reconfigure({deviceTimeout: 100});
+      announceSocket.emit('message', announce);
+      statusSocket.emit('message', status);
+      expect(remote.players[0].status?.playState).toBe(CDJStatus.PlayState.Paused);
+      await remote.play(1);
+
+      jest.advanceTimersByTime(100);
+      expect(remote.players).toHaveLength(0);
+      statusSocket.emit('message', status); // late datagram while absent
+      announceSocket.emit('message', announce);
+      expect(remote.players[0].status).toBeUndefined();
+      await expect(remote.play(1)).rejects.toThrow(/no status heard/);
+      statusSocket.emit('message', status);
+      await remote.play(1);
+      expect(sentOfType(beatSocket, 0x07).map(packet => packet[37])).toEqual([
+        1, 0, 0, 1, 0, 0,
+      ]);
+
+      jest.advanceTimersByTime(100);
+      await remote.leave();
+      expect(sentOfType(beatSocket, 0x07)).toHaveLength(6);
+    } finally {
+      jest.restoreAllMocks();
+    }
+  });
 
   it('lets go of the players it sent keys to before its sockets close', async () => {
     const {network, beatSocket} = makeNetwork();

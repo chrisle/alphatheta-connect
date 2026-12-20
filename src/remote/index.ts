@@ -89,13 +89,11 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 export class Remote {
   #network: ProlinkNetwork;
-  #statuses = new Map<number, CDJStatus.State>();
   #cueOp?: number;
 
   private constructor(network: ProlinkNetwork, cueOp?: number) {
     this.#network = network;
     this.#cueOp = cueOp;
-    this.#status.on('status', s => this.#statuses.set(s.deviceId, s));
   }
 
   get #status() {
@@ -169,7 +167,7 @@ export class Remote {
         number: d.id,
         name: d.name,
         ip: d.ip.address,
-        status: this.#statuses.get(d.id),
+        status: this.#control.getStatus(d),
       }));
   }
 

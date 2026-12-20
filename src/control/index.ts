@@ -1,6 +1,7 @@
 import {Socket} from 'dgram';
 
 import {BEAT_PORT, PROLINK_HEADER, STATUS_PORT} from 'src/constants';
+import type DeviceManager from 'src/devices';
 import {isPlaying} from 'src/mixstatus/utils';
 import type StatusEmitter from 'src/status';
 import {CDJStatus, Device, DeviceType} from 'src/types';
@@ -22,6 +23,20 @@ interface Options {
   hostDevice: Device;
   device: Device;
   playState: CDJStatus.PlayState.Cued | CDJStatus.PlayState.Playing;
+}
+
+// Allow several status intervals for a toggle to take effect before retrying.
+const PLAY_CONFIRMATION_MS = 1000;
+
+interface PendingToggle {
+  playing: boolean;
+  sent: Promise<void>;
+  expiresAt: number;
+}
+
+interface PlayerConnection {
+  device: Device;
+  ready: Promise<number>;
 }
 
 const STATE_MAP = {
@@ -65,28 +80,52 @@ export default class Control {
    */
   #statusEmitter: StatusEmitter | null;
   #statuses = new Map<number, CDJStatus.State>();
-  /**
-   * The players (by address) we have sent a Stagehand connect frame to. A
-   * player obeys our key events only after one.
-   */
-  #connected = new Map<string, Device>();
+  #pending = new Map<number, PendingToggle>();
+  #deviceManager?: DeviceManager;
+  #connected = new Map<number, PlayerConnection>();
 
   constructor(
     beatSocket: Socket,
     hostDevice: Device,
     statusSocket: Socket | null = null,
-    statusEmitter: StatusEmitter | null = null
+    statusEmitter: StatusEmitter | null = null,
+    deviceManager?: DeviceManager
   ) {
     this.#beatSocket = beatSocket;
     this.#statusSocket = statusSocket;
     this.#statusEmitter = statusEmitter;
     this.#hostDevice = hostDevice;
+    this.#deviceManager = deviceManager;
+    deviceManager?.on('disconnected', this.#onDisconnected);
     statusEmitter?.on('status', this.#onStatus);
   }
 
   #onStatus = (status: CDJStatus.State) => {
-    this.#statuses.set(status.deviceId, status);
+    const id = status.deviceId;
+    if (this.#deviceManager && !this.#deviceManager.devices.has(id)) {
+      return;
+    }
+    this.#statuses.set(id, status);
+    const pending = this.#pending.get(id);
+    if (
+      pending &&
+      pending.expiresAt !== Infinity &&
+      pending.playing === isPlaying(status)
+    ) {
+      this.#pending.delete(id);
+    }
   };
+
+  #onDisconnected = ({id}: Device) => {
+    this.#statuses.delete(id);
+    this.#pending.delete(id);
+    this.#connected.delete(id);
+  };
+
+  /** The last status reported by this player since it joined the link. */
+  getStatus(device: Device) {
+    return this.#statuses.get(device.id);
+  }
 
   /**
    * Take control of a player as a Stagehand, so that it obeys our key events.
@@ -94,9 +133,29 @@ export default class Control {
    * sends keys; call it again if a player has been restarted.
    */
   async connect(device: Device) {
+    await this.#startConnection(device).ready;
+  }
+
+  #startConnection(device: Device): PlayerConnection {
     const p = makeStagehandConnectPacket(this.#hostDevice);
-    await udpSend(this.#beatSocket, p, BEAT_PORT, device.ip.address);
-    this.#connected.set(device.ip.address, device);
+    const connection = {
+      device,
+      ready: udpSend(this.#beatSocket, p, BEAT_PORT, device.ip.address).catch(err => {
+        if (this.#connected.get(device.id) === connection) {
+          this.#connected.delete(device.id);
+        }
+        throw err;
+      }),
+    };
+    this.#connected.set(device.id, connection);
+    return connection;
+  }
+
+  #connection(device: Device) {
+    const existing = this.#connected.get(device.id);
+    return existing?.device.ip.address === device.ip.address
+      ? existing
+      : this.#startConnection(device);
   }
 
   /**
@@ -105,12 +164,16 @@ export default class Control {
    */
   async disconnect() {
     this.#statusEmitter?.off('status', this.#onStatus);
-
+    this.#deviceManager?.off('disconnected', this.#onDisconnected);
+    this.#statuses.clear();
+    this.#pending.clear();
     const players = [...this.#connected.values()];
     this.#connected.clear();
     const p = makeStagehandConnectPacket(this.#hostDevice, false);
     await Promise.all(
-      players.map(d => udpSend(this.#beatSocket, p, BEAT_PORT, d.ip.address))
+      players.map(({device}) =>
+        udpSend(this.#beatSocket, p, BEAT_PORT, device.ip.address)
+      )
     );
   }
 
@@ -120,8 +183,16 @@ export default class Control {
    * {@link StagehandKey}.
    */
   async transport(device: Device, key: number, press: boolean) {
-    if (!this.#connected.has(device.ip.address)) {
-      await this.connect(device);
+    const connection = this.#connection(device);
+    await connection.ready;
+    await this.#sendKey(connection, key, press);
+  }
+
+  async #sendKey(connection: PlayerConnection, key: number, press: boolean) {
+    const {device} = connection;
+    // A late connect callback or key release must not reach a replacement player.
+    if (this.#connected.get(device.id) !== connection) {
+      throw new Error(`player ${device.id} disconnected during transport`);
     }
     const p = makeStagehandTransportPacket(this.#hostDevice, key, press);
     await udpSend(this.#beatSocket, p, BEAT_PORT, device.ip.address);
@@ -169,8 +240,19 @@ export default class Control {
    * stops a playing one.
    */
   async togglePlayPause(device: Device) {
-    await this.transport(device, StagehandKey.PlayPause, true);
-    await this.transport(device, StagehandKey.PlayPause, false);
+    await this.#toggle(device);
+  }
+
+  async #toggle(device: Device, target?: boolean) {
+    const connection = this.#connection(device);
+    await connection.ready;
+    // A physical key press may have reached the target while we connected.
+    const status = this.getStatus(device);
+    if (status && isPlaying(status) === target) {
+      return;
+    }
+    await this.#sendKey(connection, StagehandKey.PlayPause, true);
+    await this.#sendKey(connection, StagehandKey.PlayPause, false);
   }
 
   /**
@@ -179,9 +261,7 @@ export default class Control {
    * when there has been none.
    */
   async play(device: Device) {
-    if (!isPlaying(this.#lastStatus(device))) {
-      await this.togglePlayPause(device);
-    }
+    await this.#setPlaying(device, true);
   }
 
   /**
@@ -189,19 +269,52 @@ export default class Control {
    * last status the player reported, and throws when there has been none.
    */
   async pause(device: Device) {
-    if (isPlaying(this.#lastStatus(device))) {
-      await this.togglePlayPause(device);
-    }
+    await this.#setPlaying(device, false);
   }
 
-  #lastStatus(device: Device) {
-    const status = this.#statuses.get(device.id);
+  async #setPlaying(device: Device, playing: boolean) {
+    const status = this.getStatus(device);
     if (status === undefined) {
       throw new Error(
         `no status heard from player ${device.id} yet; play and pause need to know whether it is playing`
       );
     }
-    return status;
+    const pending = this.#pending.get(device.id);
+    if (pending && Date.now() < pending.expiresAt) {
+      if (pending.playing !== playing) {
+        throw new Error(`player ${device.id} has not confirmed the previous toggle yet`);
+      }
+      await pending.sent;
+      return;
+    }
+    if (isPlaying(status) === playing) {
+      return;
+    }
+
+    // Reserve the toggle before yielding, including while the connect is in flight.
+    const toggle = {
+      playing,
+      sent: this.#toggle(device, playing),
+      expiresAt: Infinity,
+    };
+    this.#pending.set(device.id, toggle);
+    try {
+      await toggle.sent;
+      toggle.expiresAt = Date.now() + PLAY_CONFIRMATION_MS;
+      const latest = this.getStatus(device);
+      if (
+        this.#pending.get(device.id) === toggle &&
+        latest &&
+        isPlaying(latest) === playing
+      ) {
+        this.#pending.delete(device.id);
+      }
+    } catch (err) {
+      if (this.#pending.get(device.id) === toggle) {
+        this.#pending.delete(device.id);
+      }
+      throw err;
+    }
   }
 
   /**

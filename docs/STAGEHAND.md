@@ -95,7 +95,7 @@ When connected in Stagehand mode, the `network.control` service automatically ut
 
 ### 4.1 Transport Commands
 
-The transport control commands target port `50001` of the destination CDJ device. A player obeys them only after a connect frame from the sender's device number, which `Control` sends before the first key to each player and takes back (a disconnect frame) when the network disconnects. `control.connect(device)` sends it again, for a player that was restarted.
+The transport control commands target port `50001` of the destination CDJ device. A player obeys them only after a connect frame from the sender's device number, which `Control` sends before the first key to each player and takes back (a disconnect frame) when the network disconnects. When the device manager reports a disconnect, the library forgets that player’s connection, pending toggle and status. A returning player must report a fresh status before `play()` or `pause()` can run. Its first key automatically sends a new connect frame. Use `control.connect(device)` to force a new frame after a restart too fast for the device manager to notice.
 
 #### 4.1.1 Play & Pause
 
@@ -116,7 +116,7 @@ await network.control.setPlayState(cdjDevice, CDJStatus.PlayState.Cued);
 await network.control.togglePlayPause(cdjDevice);
 ```
 
-`play()` and `pause()` throw until the player has reported a status, because a blind press could do the opposite of what was asked. The state is the last status received, so two calls in quick succession may both see the old one.
+`play()` and `pause()` throw until the player has reported a status, because a blind press could do the opposite of what was asked. Both methods resolve once the key packets have been sent. Until the player reports the requested state, repeating the request shares the first send and an opposite request throws. This also applies to `setPlayState()`. After one second without confirmation, a new request can retry against the latest status. A failed send allows an immediate retry. The explicit `togglePlayPause()` always sends a press and release.
 
 #### 4.1.2 Seek & Search (Jog-wheel seek)
 

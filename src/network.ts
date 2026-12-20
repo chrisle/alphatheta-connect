@@ -424,7 +424,8 @@ export class ProlinkNetwork {
       this.#beatSocket,
       vcdj,
       this.#statusSocket,
-      this.#statusEmitter
+      this.#statusEmitter,
+      this.#deviceManager
     );
 
     this.#state = NetworkState.Connected;

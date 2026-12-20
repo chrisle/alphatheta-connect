@@ -255,17 +255,87 @@ describe('Stagehand Control', () => {
       ]);
     });
 
-    it('play starts a player that is paused, cued or empty', async () => {
-      for (const state of [
-        CDJStatus.PlayState.Paused,
-        CDJStatus.PlayState.Cued,
-        CDJStatus.PlayState.Ended,
-      ]) {
-        (mockSocket.send as jest.Mock).mockClear();
-        report(state);
+    it.each([
+      CDJStatus.PlayState.Paused,
+      CDJStatus.PlayState.Cued,
+      CDJStatus.PlayState.Ended,
+    ])('play starts a player in state %i', async state => {
+      report(state);
+      await control.play(cdjDevice);
+      expect(keys().filter(k => k.key === 0x14 && k.press)).toHaveLength(1);
+    });
+
+    it('shares concurrent sends and ignores repeats until the requested state arrives', async () => {
+      report(CDJStatus.PlayState.Paused);
+      await Promise.all([
+        control.play(cdjDevice),
+        control.play(cdjDevice),
+        control.setPlayState(cdjDevice, CDJStatus.PlayState.Playing),
+      ]);
+      report(CDJStatus.PlayState.Paused);
+      report(CDJStatus.PlayState.Playing, 2);
+      await control.play(cdjDevice);
+      await expect(control.pause(cdjDevice)).rejects.toThrow(/not confirmed/);
+      expect(keys().map(k => k.press)).toEqual([null, true, false]);
+
+      report(CDJStatus.PlayState.Looping);
+      await Promise.all([control.pause(cdjDevice), control.pause(cdjDevice)]);
+      report(CDJStatus.PlayState.Playing);
+      await control.setPlayState(cdjDevice, CDJStatus.PlayState.Cued);
+      expect(keys().map(k => k.press)).toEqual([null, true, false, true, false]);
+
+      report(CDJStatus.PlayState.Cued);
+      await control.play(cdjDevice);
+      expect(keys().filter(k => k.press)).toHaveLength(3);
+    });
+
+    it('skips the toggle if the player starts while connecting', async () => {
+      report(CDJStatus.PlayState.Paused);
+      const play = control.play(cdjDevice);
+      report(CDJStatus.PlayState.Playing);
+      await play;
+      expect(keys().map(k => k.command)).toEqual([1]);
+      await control.pause(cdjDevice);
+      expect(keys().map(k => k.press)).toEqual([null, true, false]);
+    });
+
+    it('allows a retry if the toggle was lost', async () => {
+      jest.useFakeTimers();
+      try {
+        report(CDJStatus.PlayState.Paused);
         await control.play(cdjDevice);
-        expect(keys().filter(k => k.key === 0x14 && k.press)).toHaveLength(1);
+        jest.advanceTimersByTime(999);
+        report(CDJStatus.PlayState.Paused);
+        await control.play(cdjDevice);
+        expect(keys().filter(k => k.press)).toHaveLength(1);
+        jest.advanceTimersByTime(1);
+        await control.play(cdjDevice);
+        expect(keys().filter(k => k.press)).toHaveLength(2);
+      } finally {
+        jest.useRealTimers();
       }
+    });
+
+    it('reports a failed send to every caller and lets the next attempt reconnect', async () => {
+      report(CDJStatus.PlayState.Paused);
+      (mockSocket.send as jest.Mock).mockImplementationOnce((_, __, ___, cb) =>
+        cb(new Error('send failed'))
+      );
+      await Promise.all([
+        expect(control.play(cdjDevice)).rejects.toThrow(/send failed/),
+        expect(control.play(cdjDevice)).rejects.toThrow(/send failed/),
+      ]);
+      await control.play(cdjDevice);
+      expect(keys().map(k => k.command)).toEqual([1, 1, 0, 0]);
+    });
+
+    it('does not send a key when disconnected during the connect frame', async () => {
+      report(CDJStatus.PlayState.Paused);
+      const play = control.play(cdjDevice);
+      await control.disconnect();
+      await expect(play).rejects.toThrow(/disconnected/);
+      await expect(control.play(cdjDevice)).rejects.toThrow(/no status heard/);
+      expect(keys().map(k => k.command)).toEqual([1, 2]);
     });
 
     it('play leaves a player that is playing or looping alone', async () => {
