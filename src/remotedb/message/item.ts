@@ -10,6 +10,8 @@ export enum ItemType {
   AlbumTitle = 0x0002,
   Disc = 0x0003,
   TrackTitle = 0x0004,
+  // XDJ-AZ firmware 2.00, USB 2 in Stagehand mode. Keep the full wire type.
+  XdjAzTrackTitle = 0x10004,
   Genre = 0x0006,
   Artist = 0x0007,
   Playlist = 0x0008,
@@ -121,16 +123,19 @@ const mapIdName = (a: ItemData) => ({
   name: a.label1,
 });
 
+const mapTrackTitle = (a: ItemData) => ({
+  id: a.mainId,
+  title: a.label1,
+  artworkId: a.artworkId,
+});
+
 /**
  * Maps item types to structured objects
  */
 const transformItem = {
   [ItemType.Path]: (a: ItemData) => ({path: a.label1}),
-  [ItemType.TrackTitle]: (a: ItemData) => ({
-    id: a.mainId,
-    title: a.label1,
-    artworkId: a.artworkId,
-  }),
+  [ItemType.TrackTitle]: mapTrackTitle,
+  [ItemType.XdjAzTrackTitle]: mapTrackTitle,
   [ItemType.StreamingTrackMetadata]: (a: ItemData) => ({
     title: a.label1,
     artist: a.label2,

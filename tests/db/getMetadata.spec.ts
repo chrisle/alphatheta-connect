@@ -10,6 +10,7 @@ import Database from 'src/db';
 import {viaLocal} from 'src/db/getMetadata';
 import {loadAnlz} from 'src/localdb/rekordbox';
 import {Logger} from 'src/logger';
+import {MenuTarget, Query} from 'src/remotedb';
 import {DeviceType, MediaSlot, TrackType} from 'src/types';
 
 const mockLoadAnlz = loadAnlz as jest.MockedFunction<typeof loadAnlz>;
@@ -111,6 +112,78 @@ describe('getMetadata.viaLocal outcome', () => {
     expect(result.track).toEqual(
       expect.objectContaining({id: 40492, title: 'Laberynth'})
     );
+  });
+});
+
+describe('XDJ-AZ USB 2 on slot 7', () => {
+  const device = {...cdj, id: 1, name: 'XDJ-AZ'};
+  const opts = makeOpts({deviceId: 1, trackSlot: MediaSlot.Unknown07, trackId: 63});
+  const queryDescriptor = {
+    trackSlot: MediaSlot.Unknown07,
+    trackType: TrackType.RB,
+    menuTarget: MenuTarget.Main,
+  };
+
+  it('requests metadata and the thumbnail on the original slot without file queries', async () => {
+    const track = {id: 63, title: 'Example', artwork: {id: 9}};
+    const cover = Buffer.from('cover');
+    const query = jest.fn().mockResolvedValueOnce(track).mockResolvedValueOnce(cover);
+    const local = makeLocal(null);
+    const remote = makeRemote(58, track, {query});
+    const db = new Database(local, remote, makeDeviceManager(device));
+
+    const result = await db.getMetadata(opts);
+    expect(result).toEqual(track);
+    expect(await db.getArtworkThumbnail({...opts, track: result})).toEqual(cover);
+    expect(local.findTrack).not.toHaveBeenCalled();
+    expect(remote.get).toHaveBeenCalledWith(1);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        query: Query.GetMetadata,
+        queryDescriptor,
+        args: expect.objectContaining({trackId: 63}),
+      })
+    );
+    expect(query).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        query: Query.GetArtwork,
+        queryDescriptor,
+        args: {artworkId: 9},
+      })
+    );
+  });
+
+  it('does not request artwork ID zero', async () => {
+    const remote = makeRemote(58, null);
+    const db = new Database(makeLocal(null), remote, makeDeviceManager(device));
+    const track = {artwork: {id: 0}};
+    await expect(db.getArtworkThumbnail({...opts, track})).resolves.toBeNull();
+    expect(remote.get).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {id: 63, title: ''},
+    {id: 64, title: 'Wrong track'},
+  ])('rejects an incomplete or mismatched response: %j', async track => {
+    const logger = makeLogger();
+    const db = new Database(
+      makeLocal(null),
+      makeRemote(58, track),
+      makeDeviceManager(device),
+      logger
+    );
+    await expect(db.getMetadata(opts)).resolves.toBeNull();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('track 63'));
+  });
+
+  it('does not reinterpret slot 7 on other CDJs', async () => {
+    const remote = makeRemote(58, null);
+    const db = new Database(makeLocal(null), remote, makeDeviceManager());
+    await expect(db.getMetadata(opts)).rejects.toThrow('Expected USB or SD slot');
+    expect(remote.get).not.toHaveBeenCalled();
   });
 });
 

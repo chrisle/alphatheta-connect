@@ -2,7 +2,7 @@ import * as ip from 'ip-address';
 
 import {NetworkInterfaceInfo, NetworkInterfaceInfoIPv4, networkInterfaces} from 'os';
 
-import {Device, MediaSlot, TrackType} from 'src/types';
+import {Device, DeviceType, MediaSlot, TrackType} from 'src/types';
 
 /**
  * Get the byte representation of the device name
@@ -77,6 +77,16 @@ const slotNames = Object.fromEntries(
  */
 export function getSlotName(slot: MediaSlot) {
   return slotNames[slot];
+}
+
+// Slot 7 is not a general alias for USB or SD. Keep the reported slot on the wire.
+export function isXdjAzUsb2(device: Device, slot: MediaSlot, type: TrackType) {
+  return (
+    slot === MediaSlot.Unknown07 &&
+    type === TrackType.RB &&
+    device.type === DeviceType.CDJ &&
+    device.name === 'XDJ-AZ'
+  );
 }
 
 const trackTypeNames = Object.fromEntries(

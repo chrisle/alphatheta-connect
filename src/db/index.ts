@@ -12,7 +12,7 @@ import {
   TrackType,
   Waveforms,
 } from 'src/types';
-import {getSlotName, getTrackTypeName} from 'src/utils';
+import {getSlotName, getTrackTypeName, isXdjAzUsb2} from 'src/utils';
 import * as Telemetry from 'src/utils/telemetry';
 import {SpanStatus} from 'src/utils/telemetry';
 
@@ -115,11 +115,18 @@ class Database {
       return null;
     }
 
-    const strategy = this.#getTrackLookupStrategy(device, trackType);
+    const metadataOnly = isXdjAzUsb2(device, trackSlot, trackType);
+    const strategy = metadataOnly
+      ? LookupStrategy.Remote
+      : this.#getTrackLookupStrategy(device, trackType);
     let track: Track | null = null;
 
     if (strategy === LookupStrategy.Remote) {
-      track = await GetMetadata.viaRemote(this.#remoteDatabase, callOpts, this.#logger);
+      track = await GetMetadata.viaRemote(
+        this.#remoteDatabase,
+        {...callOpts, metadataOnly},
+        this.#logger
+      );
     }
 
     if (strategy === LookupStrategy.Local) {
@@ -261,10 +268,13 @@ class Database {
       return null;
     }
 
-    const strategy = this.#getTrackLookupStrategy(device, trackType);
+    const azUsb2 = isXdjAzUsb2(device, trackSlot, trackType);
+    const strategy = azUsb2
+      ? LookupStrategy.Remote
+      : this.#getTrackLookupStrategy(device, trackType);
     let artwork: Buffer | null = null;
 
-    if (strategy === LookupStrategy.Remote) {
+    if (strategy === LookupStrategy.Remote && (!azUsb2 || opts.track.artwork?.id)) {
       artwork = await GetArtworkThumbnail.viaRemote(this.#remoteDatabase, callOpts);
     }
 
