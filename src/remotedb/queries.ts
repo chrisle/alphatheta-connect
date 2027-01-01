@@ -1,4 +1,5 @@
 import * as entities from 'src/entities';
+import {isXdjAzUsb2} from 'src/utils';
 import {TelemetrySpan as Span} from 'src/utils/telemetry';
 
 import {Item, Items, ItemType} from './message/item';
@@ -81,6 +82,7 @@ async function getMetadata(opts: MetadataQueryOpts) {
   type MetadataItems =
     | ItemType.AlbumTitle
     | ItemType.TrackTitle
+    | ItemType.XdjAzTrackTitle
     | ItemType.Genre
     | ItemType.Artist
     | ItemType.Rating
@@ -116,9 +118,18 @@ async function getMetadata(opts: MetadataQueryOpts) {
   // Translate our trackItems into a (partial) Track entity.
   // Use optional chaining for all fields since streaming tracks may omit some.
   const streamingMetadata = trackItems[ItemType.StreamingTrackMetadata];
+  let title: Items[ItemType.TrackTitle | ItemType.XdjAzTrackTitle] =
+    trackItems[ItemType.TrackTitle];
+  const {targetDevice, trackSlot, trackType} = lookupDescriptor;
+  if (!title && isXdjAzUsb2(targetDevice, trackSlot, trackType)) {
+    const titles = received.filter(item => item.type === ItemType.XdjAzTrackTitle);
+    if (titles.length === 1 && titles[0].id === trackId && titles[0].title.trim()) {
+      title = titles[0];
+    }
+  }
   const track: entities.Track = {
-    id: trackItems[ItemType.TrackTitle]?.id ?? 0,
-    title: trackItems[ItemType.TrackTitle]?.title ?? streamingMetadata?.title ?? '',
+    id: title?.id ?? 0,
+    title: title?.title ?? streamingMetadata?.title ?? '',
     duration: trackItems[ItemType.Duration]?.duration ?? 0,
     tempo: trackItems[ItemType.Tempo]?.bpm ?? 0,
     comment: trackItems[ItemType.Comment]?.comment ?? '',
@@ -126,7 +137,7 @@ async function getMetadata(opts: MetadataQueryOpts) {
     year: trackItems?.[ItemType.Year]?.year,
     bitrate: trackItems?.[ItemType.BitRate]?.bitrate,
 
-    artwork: {id: trackItems[ItemType.TrackTitle]?.artworkId ?? 0},
+    artwork: {id: title?.artworkId ?? 0},
     album: trackItems[ItemType.AlbumTitle] ?? null,
     artist:
       trackItems[ItemType.Artist] ??

@@ -116,7 +116,7 @@ export function describeBlankMetadata(
 
 export async function viaRemote(
   remote: RemoteDatabase,
-  opts: Required<Options>,
+  opts: Required<Options> & {metadataOnly?: boolean},
   logger: Logger = noopLogger
 ) {
   const {deviceId, trackSlot, trackType, trackId, span} = opts;
@@ -153,6 +153,18 @@ export async function viaRemote(
         args: {trackId, onResponse: r => (response = r)},
         span,
       });
+
+  // The XDJ-AZ slot-7 response is sufficient without file or beat grid queries.
+  if (opts.metadataOnly) {
+    if (track.id !== trackId || !track.title.trim()) {
+      logger.warn(
+        `Device ${deviceId} returned incomplete metadata for track ${trackId} ` +
+          `(slot ${trackSlot}, returned id ${track.id})`
+      );
+      return null;
+    }
+    return track;
+  }
 
   // Try to get file path — for streaming tracks this returns the Beatport track ID
   // (e.g. "/26883657.m4a") which we use for Beatport API lookups

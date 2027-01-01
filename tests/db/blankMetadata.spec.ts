@@ -11,7 +11,7 @@ import {ReadableStreamBuffer} from 'stream-buffers';
 
 import {viaRemote} from 'src/db/getMetadata';
 import {Logger} from 'src/logger';
-import {Connection, QueryInterface} from 'src/remotedb';
+import {Connection, MenuTarget, QueryInterface} from 'src/remotedb';
 import * as Field from 'src/remotedb/fields';
 import {Message} from 'src/remotedb/message';
 import {Request, Response} from 'src/remotedb/message/types';
@@ -33,6 +33,7 @@ const XDJ_AZ_STREAMING_SLOT = 0x0f as MediaSlot;
 const ItemTypeCode = {
   Path: 0x0000,
   TrackTitle: 0x0004,
+  XdjAzTrackTitle: 0x10004,
   Artist: 0x0007,
   Duration: 0x000b,
   StreamingTrackMetadata: 0x0099,
@@ -56,7 +57,10 @@ function success(request: Request, itemsAvailable: number) {
   });
 }
 
-function menuItem(type: number, {label1 = '', label2 = '', mainId = 0} = {}) {
+function menuItem(
+  type: number,
+  {label1 = '', label2 = '', mainId = 0, artworkId = 0} = {}
+) {
   return new Message({
     type: Response.MenuItem,
     args: [
@@ -68,7 +72,7 @@ function menuItem(type: number, {label1 = '', label2 = '', mainId = 0} = {}) {
       new Field.String(label2),
       new Field.UInt32(type),
       new Field.UInt32(0),
-      new Field.UInt32(0),
+      new Field.UInt32(artworkId),
       new Field.UInt32(0),
       new Field.UInt32(0),
       new Field.UInt32(0),
@@ -113,6 +117,66 @@ function replayingRemote(responses: Message[]) {
 
   return {get: jest.fn().mockResolvedValue(query)} as any;
 }
+
+describe('XDJ-AZ USB 2 metadata over RemoteDB', () => {
+  const title = {mainId: 63, label1: 'Example track', artworkId: 9};
+  const queryDescriptor = {
+    menuTarget: MenuTarget.Main,
+    trackSlot: MediaSlot.Unknown07,
+    trackType: TrackType.RB,
+  };
+
+  async function lookup(items: Message[], onResponse = jest.fn()) {
+    const remote = replayingRemote(menu(Request.GetMetadata, items));
+    const conn: QueryInterface = await remote.get(1);
+    return conn.query({
+      query: Request.GetMetadata,
+      queryDescriptor,
+      args: {trackId: 63, onResponse},
+    });
+  }
+
+  it('decodes the extended title without losing the original item type', async () => {
+    const onResponse = jest.fn();
+    const track = await lookup(
+      [
+        menuItem(ItemTypeCode.XdjAzTrackTitle, title),
+        menuItem(ItemTypeCode.Artist, {mainId: 26, label1: 'Example artist'}),
+      ],
+      onResponse
+    );
+
+    expect(track).toMatchObject({
+      id: 63,
+      title: 'Example track',
+      artwork: {id: 9},
+      artist: {name: 'Example artist'},
+    });
+    expect(onResponse).toHaveBeenCalledWith({
+      itemsAvailable: 2,
+      items: [expect.objectContaining({type: 0x10004}), expect.anything()],
+    });
+  });
+
+  it('prefers a standard title when both forms are present', async () => {
+    const track = await lookup([
+      menuItem(ItemTypeCode.TrackTitle, {...title, label1: 'Standard', artworkId: 3}),
+      menuItem(ItemTypeCode.XdjAzTrackTitle, title),
+    ]);
+    expect(track).toMatchObject({id: 63, title: 'Standard', artwork: {id: 3}});
+  });
+
+  it.each([
+    {reason: 'a different track', values: [{...title, mainId: 64}]},
+    {reason: 'an empty title', values: [{...title, label1: '  '}]},
+    {reason: 'ambiguous titles', values: [title, {...title, label1: 'Other'}]},
+  ])('does not use $reason', async ({values}) => {
+    const track = await lookup(
+      values.map(value => menuItem(ItemTypeCode.XdjAzTrackTitle, value))
+    );
+    expect(track).toMatchObject({id: 0, title: '', artwork: {id: 0}});
+  });
+});
 
 const streamingTrack = {
   deviceId: 1,

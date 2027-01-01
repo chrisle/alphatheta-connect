@@ -128,7 +128,7 @@ export enum MediaSlot {
   RB = 0x04,
   Unknown05 = 0x05, // Possibly TIDAL, Apple Music, or other streaming
   StreamingDirectPlay = 0x06,
-  Unknown07 = 0x07, // Possibly TIDAL, Apple Music, or other streaming
+  Unknown07 = 0x07, // Also observed for XDJ-AZ USB 2 in Stagehand mode
   Unknown08 = 0x08, // Possibly TIDAL, Apple Music, or other streaming
   Beatport = 0x09,
 }
